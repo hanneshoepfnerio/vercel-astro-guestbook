@@ -9,6 +9,8 @@
     "astro": "astro"
   },
   "dependencies": {
+    "@astrojs/vercel": "^9.0.4",
+    "@vercel/blob": "^2.3.0",
     "astro": "^5.17.1"
   }
 }

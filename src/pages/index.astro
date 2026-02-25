@@ -1,11 +1,558 @@
 ---
-import Welcome from '../components/Welcome.astro';
-import Layout from '../layouts/Layout.astro';
+// ============================================================
+// HAUPTSEITE - Server-Side Rendering mit Astro
+// ============================================================
+//
+// LARAVEL-ÄQUIVALENT: Controller + Blade View in einem
+//
+// In Laravel hättest du:
+//
+//   // Controller
+//   public function index() {
+//       $blobEntries = $this->blobService->getAll();
+//       return view('guestbook.index', compact('blobEntries'));
+//   }
+//
+//   // Blade View (guestbook/index.blade.php)
+//   @foreach($blobEntries as $entry)
+//       <div>{{ $entry->name }}: {{ $entry->message }}</div>
+//   @endforeach
+//
+// In Astro ist alles in einer Datei:
+// - Code zwischen --- und --- läuft auf dem SERVER
+// - HTML darunter wird gerendert (wie Blade)
+// - JavaScript in <script> läuft im BROWSER
 
-// Welcome to Astro! Wondering what to do next? Check out the Astro documentation at https://docs.astro.build
-// Don't want to use any of this? Delete everything in this file, the `assets`, `components`, and `layouts` directories, and start fresh.
+import type { Entry } from '../types/entry';
+
+// ============================================================
+// SERVER-SIDE DATA FETCHING
+// ============================================================
+// Dieser Code läuft bei JEDEM Request auf dem Server.
+// Das ist SSR (Server-Side Rendering), wie bei Laravel.
+
+// Blob-Einträge beim Laden der Seite holen
+// (Das könnten wir auch im Browser machen, aber SSR ist schneller
+// für den ersten Seitenaufruf)
+let blobEntries: Entry[] = [];
+let blobError = '';
+
+try {
+  // Intern den Service direkt aufrufen (wir sind ja auf dem Server)
+  const { getEntries } = await import('../services/blob.service');
+  blobEntries = await getEntries();
+} catch (e) {
+  blobError = 'Fehler beim Laden der Blob-Einträge';
+  console.error(blobError, e);
+}
+
+// Notion-Status prüfen
+const { isNotionConfigured } = await import('../services/notion.service');
+const notionConfigured = isNotionConfigured();
 ---
 
-<Layout>
-	<Welcome />
-</Layout>
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gästebuch Demo - Astro + Vercel</title>
+  <style>
+    /* ============================================================
+       MINIMALES CSS
+       ============================================================ */
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.6;
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 2rem;
+      background: #f5f5f5;
+      color: #333;
+    }
+
+    h1 {
+      text-align: center;
+      margin-bottom: 0.5rem;
+    }
+
+    .subtitle {
+      text-align: center;
+      color: #666;
+      margin-bottom: 2rem;
+    }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 2rem;
+    }
+
+    @media (max-width: 768px) {
+      .grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .card {
+      background: white;
+      border-radius: 8px;
+      padding: 1.5rem;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    }
+
+    .card h2 {
+      margin-top: 0;
+      padding-bottom: 0.5rem;
+      border-bottom: 2px solid #eee;
+    }
+
+    .card.blob h2 {
+      border-color: #10b981;
+    }
+
+    .card.notion h2 {
+      border-color: #6366f1;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.75rem;
+      padding: 0.25rem 0.5rem;
+      border-radius: 4px;
+      margin-left: 0.5rem;
+    }
+
+    .badge.active {
+      background: #d1fae5;
+      color: #065f46;
+    }
+
+    .badge.inactive {
+      background: #fee2e2;
+      color: #991b1b;
+    }
+
+    form {
+      margin-bottom: 1.5rem;
+    }
+
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+      font-weight: 500;
+    }
+
+    input, textarea {
+      width: 100%;
+      padding: 0.5rem;
+      border: 1px solid #ddd;
+      border-radius: 4px;
+      margin-bottom: 0.75rem;
+      font-size: 1rem;
+    }
+
+    textarea {
+      min-height: 80px;
+      resize: vertical;
+    }
+
+    button {
+      background: #333;
+      color: white;
+      border: none;
+      padding: 0.75rem 1.5rem;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 1rem;
+    }
+
+    button:hover {
+      background: #555;
+    }
+
+    button:disabled {
+      background: #999;
+      cursor: not-allowed;
+    }
+
+    .entries {
+      margin-top: 1rem;
+    }
+
+    .entry {
+      padding: 1rem;
+      background: #f9f9f9;
+      border-radius: 4px;
+      margin-bottom: 0.75rem;
+    }
+
+    .entry-header {
+      display: flex;
+      justify-content: space-between;
+      margin-bottom: 0.25rem;
+    }
+
+    .entry-name {
+      font-weight: 600;
+    }
+
+    .entry-date {
+      color: #999;
+      font-size: 0.875rem;
+    }
+
+    .entry-message {
+      color: #555;
+    }
+
+    .empty {
+      color: #999;
+      font-style: italic;
+    }
+
+    .error {
+      color: #dc2626;
+      background: #fee2e2;
+      padding: 0.75rem;
+      border-radius: 4px;
+      margin-bottom: 1rem;
+    }
+
+    .info {
+      color: #1d4ed8;
+      background: #dbeafe;
+      padding: 0.75rem;
+      border-radius: 4px;
+      margin-bottom: 1rem;
+      font-size: 0.875rem;
+    }
+
+    .architecture-hint {
+      margin-top: 2rem;
+      padding: 1rem;
+      background: #fefce8;
+      border-radius: 8px;
+      font-size: 0.875rem;
+    }
+
+    .architecture-hint h3 {
+      margin-top: 0;
+    }
+
+    code {
+      background: #e5e7eb;
+      padding: 0.125rem 0.375rem;
+      border-radius: 3px;
+      font-size: 0.875em;
+    }
+  </style>
+</head>
+<body>
+  <h1>Gästebuch Demo</h1>
+  <p class="subtitle">Zwei Storage-Backends im Vergleich: Vercel Blob vs. Notion API</p>
+
+  <div class="grid">
+    <!-- ============================================================
+         VERCEL BLOB SEKTION
+         ============================================================ -->
+    <div class="card blob">
+      <h2>
+        Vercel Blob (JSON)
+        <span class="badge active">Aktiv</span>
+      </h2>
+
+      <div class="info">
+        Daten werden in einer JSON-Datei auf Vercel Blob gespeichert.
+        Perfekt für Solo-Tools mit wenigen Einträgen.
+      </div>
+
+      <!-- Formular für Blob -->
+      <form id="blob-form">
+        <label for="blob-name">Name</label>
+        <input type="text" id="blob-name" name="name" required placeholder="Dein Name" />
+
+        <label for="blob-message">Nachricht</label>
+        <textarea id="blob-message" name="message" required placeholder="Deine Nachricht..."></textarea>
+
+        <button type="submit">Eintragen (Blob)</button>
+      </form>
+
+      <!-- Einträge aus Blob -->
+      <div class="entries" id="blob-entries">
+        {blobError && <div class="error">{blobError}</div>}
+
+        {blobEntries.length === 0 && !blobError && (
+          <p class="empty">Noch keine Einträge. Sei der Erste!</p>
+        )}
+
+        {blobEntries.map((entry) => (
+          <div class="entry">
+            <div class="entry-header">
+              <span class="entry-name">{entry.name}</span>
+              <span class="entry-date">
+                {new Date(entry.createdAt).toLocaleDateString('de-DE', {
+                  day: '2-digit',
+                  month: '2-digit',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            </div>
+            <div class="entry-message">{entry.message}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <!-- ============================================================
+         NOTION SEKTION
+         ============================================================ -->
+    <div class="card notion">
+      <h2>
+        Notion API
+        <span class={`badge ${notionConfigured ? 'active' : 'inactive'}`}>
+          {notionConfigured ? 'Konfiguriert' : 'Nicht konfiguriert'}
+        </span>
+      </h2>
+
+      {!notionConfigured ? (
+        <div class="info">
+          <strong>Notion ist nicht konfiguriert.</strong><br />
+          Setze <code>NOTION_SECRET</code> und <code>NOTION_DATABASE_ID</code> in den
+          Environment Variables, um Notion zu aktivieren.
+        </div>
+      ) : (
+        <div class="info">
+          Daten werden in einer Notion Database gespeichert.
+          Das Secret bleibt sicher auf dem Server.
+        </div>
+      )}
+
+      <!-- Formular für Notion -->
+      <form id="notion-form">
+        <label for="notion-name">Name</label>
+        <input
+          type="text"
+          id="notion-name"
+          name="name"
+          required
+          placeholder="Dein Name"
+          disabled={!notionConfigured}
+        />
+
+        <label for="notion-message">Nachricht</label>
+        <textarea
+          id="notion-message"
+          name="message"
+          required
+          placeholder="Deine Nachricht..."
+          disabled={!notionConfigured}
+        ></textarea>
+
+        <button type="submit" disabled={!notionConfigured}>
+          Eintragen (Notion)
+        </button>
+      </form>
+
+      <!-- Einträge aus Notion -->
+      <div class="entries" id="notion-entries">
+        {!notionConfigured ? (
+          <p class="empty">Aktiviere Notion um Einträge zu sehen.</p>
+        ) : (
+          <p class="empty">Lade Einträge...</p>
+        )}
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================
+       ARCHITEKTUR-HINWEIS
+       ============================================================ -->
+  <div class="architecture-hint">
+    <h3>MVC-Architektur Mapping</h3>
+    <p>
+      <strong>Model (Laravel)</strong> → <code>src/services/*.service.ts</code><br />
+      <strong>Controller (Laravel)</strong> → <code>src/pages/api/**/*.ts</code><br />
+      <strong>View (Blade)</strong> → <code>src/pages/*.astro</code><br />
+      <strong>Routes (web.php)</strong> → Dateibasiertes Routing (Ordnerstruktur)
+    </p>
+  </div>
+
+  <script>
+    // ============================================================
+    // HELPER: Einträge als HTML rendern
+    // ============================================================
+    function renderEntries(entries, containerId) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+
+      if (entries.length === 0) {
+        container.innerHTML = '<p class="empty">Noch keine Einträge. Sei der Erste!</p>';
+        return;
+      }
+
+      container.innerHTML = entries
+        .map(
+          (entry) => `
+          <div class="entry">
+            <div class="entry-header">
+              <span class="entry-name">${escapeHtml(entry.name)}</span>
+              <span class="entry-date">${formatDate(entry.createdAt)}</span>
+            </div>
+            <div class="entry-message">${escapeHtml(entry.message)}</div>
+          </div>
+        `
+        )
+        .join('');
+    }
+
+    // HTML escapen um XSS zu verhindern
+    function escapeHtml(text) {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    }
+
+    // Datum formatieren
+    function formatDate(isoString) {
+      return new Date(isoString).toLocaleDateString('de-DE', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    }
+
+    // ============================================================
+    // BLOB FORM HANDLER
+    // ============================================================
+    document.getElementById('blob-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const form = e.target;
+      const nameInput = document.getElementById('blob-name');
+      const messageInput = document.getElementById('blob-message');
+      const button = form.querySelector('button');
+
+      button.disabled = true;
+      button.textContent = 'Speichere...';
+
+      try {
+        // POST an unsere API Route
+        // Das ist der "sichere Mittelsmann" - der Browser ruft
+        // nur /api/blob/entries auf, nicht direkt Vercel Blob
+        const response = await fetch('/api/blob/entries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nameInput.value,
+            message: messageInput.value,
+          }),
+        });
+
+        if (!response.ok) {
+          throw new Error('Fehler beim Speichern');
+        }
+
+        // Formular leeren
+        nameInput.value = '';
+        messageInput.value = '';
+
+        // Einträge neu laden
+        await loadBlobEntries();
+      } catch (error) {
+        alert('Fehler: ' + error.message);
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Eintragen (Blob)';
+      }
+    });
+
+    // ============================================================
+    // NOTION FORM HANDLER
+    // ============================================================
+    document.getElementById('notion-form')?.addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const form = e.target;
+      const nameInput = document.getElementById('notion-name');
+      const messageInput = document.getElementById('notion-message');
+      const button = form.querySelector('button');
+
+      if (button.disabled) return;
+
+      button.disabled = true;
+      button.textContent = 'Speichere...';
+
+      try {
+        const response = await fetch('/api/notion/entries', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: nameInput.value,
+            message: messageInput.value,
+          }),
+        });
+
+        if (!response.ok) {
+          const data = await response.json();
+          throw new Error(data.error || 'Fehler beim Speichern');
+        }
+
+        nameInput.value = '';
+        messageInput.value = '';
+
+        await loadNotionEntries();
+      } catch (error) {
+        alert('Fehler: ' + error.message);
+      } finally {
+        button.disabled = false;
+        button.textContent = 'Eintragen (Notion)';
+      }
+    });
+
+    // ============================================================
+    // EINTRÄGE LADEN
+    // ============================================================
+    async function loadBlobEntries() {
+      try {
+        const response = await fetch('/api/blob/entries');
+        const entries = await response.json();
+        renderEntries(entries, 'blob-entries');
+      } catch (error) {
+        console.error('Fehler beim Laden der Blob-Einträge:', error);
+      }
+    }
+
+    async function loadNotionEntries() {
+      try {
+        const response = await fetch('/api/notion/entries');
+
+        if (response.status === 503) {
+          // Notion nicht konfiguriert - ist okay, nichts tun
+          return;
+        }
+
+        const entries = await response.json();
+
+        if (Array.isArray(entries)) {
+          renderEntries(entries, 'notion-entries');
+        }
+      } catch (error) {
+        console.error('Fehler beim Laden der Notion-Einträge:', error);
+      }
+    }
+
+    // Beim Laden der Seite: Notion-Einträge nachladen
+    // (Blob-Einträge wurden schon serverseitig geladen)
+    loadNotionEntries();
+  </script>
+</body>
+</html>
