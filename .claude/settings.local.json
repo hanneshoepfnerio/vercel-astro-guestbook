@@ -5,7 +5,10 @@
       "Bash(curl:*)",
       "Bash(pkill:*)",
       "Bash(source .env)",
-      "WebFetch(domain:developers.notion.com)"
+      "WebFetch(domain:developers.notion.com)",
+      "Bash(tree:*)",
+      "Bash(cd:*)",
+      "Bash(timeout 5 npm run dev:*)"
     ]
   }
 }

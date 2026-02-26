@@ -1,0 +1,691 @@
+---
+// ============================================================
+// SPLITPAY DASHBOARD
+// ============================================================
+
+import type { Transaction, DebtSummary } from '../../types/splitpay';
+import { getTransactions, getDatabaseOptions, isSplitpayConfigured } from '../../services/splitpay.service';
+import { calculateDebtSummary } from '../../services/debt-calculator';
+
+// Server-Side: Daten laden
+let transactions: Transaction[] = [];
+let summary: DebtSummary | null = null;
+let paidByOptions: string[] = [];
+let splitAmongOptions: string[] = [];
+let error = '';
+
+const configured = isSplitpayConfigured();
+
+if (configured) {
+  try {
+    // Parallel laden: Transaktionen und DB-Optionen
+    const [txData, dbOptions] = await Promise.all([
+      getTransactions(),
+      getDatabaseOptions(),
+    ]);
+    transactions = txData;
+    summary = calculateDebtSummary(transactions);
+    paidByOptions = dbOptions.paidByOptions;
+    splitAmongOptions = dbOptions.splitAmongOptions;
+  } catch (e) {
+    error = e instanceof Error ? e.message : 'Fehler beim Laden';
+    console.error('[splitpay] Error:', e);
+  }
+}
+
+// Formatierung
+function formatCurrency(amount: number): string {
+  return new Intl.NumberFormat('de-DE', {
+    style: 'currency',
+    currency: 'EUR',
+  }).format(amount);
+}
+
+function formatDate(isoString: string): string {
+  return new Date(isoString).toLocaleDateString('de-DE', {
+    day: '2-digit',
+    month: '2-digit',
+  });
+}
+
+// Ausgaben pro Person berechnen
+interface PersonStats {
+  name: string;
+  paid: number;      // Wie viel bezahlt (nur Ausgaben)
+  share: number;     // Anteil an Ausgaben
+  balance: number;   // Aktuelle Bilanz (inkl. Ausgleiche)
+}
+
+function calculatePersonStats(transactions: Transaction[], participants: string[], balances: { name: string; amount: number }[]): PersonStats[] {
+  const stats = new Map<string, { paid: number; share: number }>();
+  const balanceMap = new Map(balances.map(b => [b.name, b.amount]));
+
+  // Initialisieren
+  for (const p of participants) {
+    stats.set(p, { paid: 0, share: 0 });
+  }
+
+  for (const t of transactions) {
+    if (t.type === 'Ausgleich') continue; // Fuer paid/share: Ausgleich ignorieren
+
+    const splitAmong = t.splitAmong.length > 0 ? t.splitAmong : participants;
+    const perPerson = t.amount / splitAmong.length;
+
+    // Gezahlt
+    const payer = stats.get(t.paidBy);
+    if (payer) {
+      payer.paid += t.amount;
+    }
+
+    // Anteil
+    for (const person of splitAmong) {
+      const s = stats.get(person);
+      if (s) {
+        s.share += perPerson;
+      }
+    }
+  }
+
+  return participants.map(name => {
+    const s = stats.get(name) || { paid: 0, share: 0 };
+    return {
+      name,
+      paid: Math.round(s.paid * 100) / 100,
+      share: Math.round(s.share * 100) / 100,
+      balance: balanceMap.get(name) || 0, // Bilanz inkl. Ausgleiche
+    };
+  });
+}
+
+const personStats = summary ? calculatePersonStats(transactions, summary.participants, summary.balances) : [];
+---
+
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Splitpay - Ausgaben teilen</title>
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.6;
+      max-width: 900px;
+      margin: 0 auto;
+      padding: 1.5rem;
+      background: #f8fafc;
+      color: #1e293b;
+    }
+
+    h1 { margin-bottom: 0.5rem; }
+    .subtitle { color: #64748b; margin-bottom: 2rem; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 1.5rem;
+    }
+
+    @media (max-width: 700px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+
+    .card {
+      background: white;
+      border-radius: 12px;
+      padding: 1.5rem;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+    }
+
+    .card h2 {
+      margin: 0 0 1rem 0;
+      font-size: 1.1rem;
+      color: #475569;
+    }
+
+    .form-group { margin-bottom: 1rem; }
+
+    label {
+      display: block;
+      margin-bottom: 0.25rem;
+      font-size: 0.875rem;
+      font-weight: 500;
+      color: #475569;
+    }
+
+    input, select, textarea {
+      width: 100%;
+      padding: 0.625rem;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      font-size: 1rem;
+      background: white;
+    }
+
+    input:focus, select:focus, textarea:focus {
+      outline: none;
+      border-color: #3b82f6;
+      box-shadow: 0 0 0 3px rgba(59,130,246,0.1);
+    }
+
+    .row {
+      display: flex;
+      gap: 1rem;
+    }
+
+    .row > * { flex: 1; }
+
+    button {
+      width: 100%;
+      padding: 0.75rem;
+      background: #3b82f6;
+      color: white;
+      border: none;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    button:hover { background: #2563eb; }
+    button:disabled { background: #94a3b8; cursor: not-allowed; }
+
+    .transfers {
+      list-style: none;
+      padding: 0;
+      margin: 0;
+    }
+
+    .transfer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 0.75rem;
+      background: #f1f5f9;
+      border-radius: 8px;
+      margin-bottom: 0.5rem;
+      gap: 0.75rem;
+    }
+
+    .transfer-info {
+      display: flex;
+      align-items: center;
+      gap: 1rem;
+      flex: 1;
+    }
+
+    .transfer-names {
+      display: flex;
+      align-items: center;
+      gap: 0.5rem;
+    }
+
+    .transfer-arrow {
+      color: #94a3b8;
+    }
+
+    .settle-btn {
+      width: auto;
+      padding: 0.4rem 0.75rem;
+      font-size: 0.8rem;
+      background: #10b981;
+      white-space: nowrap;
+    }
+
+    .settle-btn:hover {
+      background: #059669;
+    }
+
+    .transfer-amount {
+      font-weight: 600;
+      color: #059669;
+    }
+
+    .transactions {
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .transaction {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      padding: 0.75rem;
+      border-bottom: 1px solid #f1f5f9;
+    }
+
+    .transaction:last-child { border-bottom: none; }
+
+    .transaction-info {
+      flex: 1;
+    }
+
+    .transaction-desc {
+      font-weight: 500;
+    }
+
+    .transaction-meta {
+      font-size: 0.8rem;
+      color: #64748b;
+    }
+
+    .transaction-amount {
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .transaction-amount.expense { color: #dc2626; }
+    .transaction-amount.income { color: #059669; }
+    .transaction-amount.settlement { color: #6366f1; }
+
+    .empty {
+      color: #94a3b8;
+      font-style: italic;
+      text-align: center;
+      padding: 2rem;
+    }
+
+    .error {
+      background: #fee2e2;
+      color: #dc2626;
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+    }
+
+    .totals {
+      display: flex;
+      gap: 1rem;
+      margin-bottom: 1rem;
+      padding: 0.75rem;
+      background: #f1f5f9;
+      border-radius: 8px;
+    }
+
+    .total {
+      flex: 1;
+      text-align: center;
+    }
+
+    .total-label {
+      font-size: 0.75rem;
+      color: #64748b;
+      text-transform: uppercase;
+    }
+
+    .total-value {
+      font-size: 1.25rem;
+      font-weight: 600;
+    }
+
+    .checkbox-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    .checkbox-item {
+      display: flex;
+      align-items: center;
+      gap: 0.25rem;
+      padding: 0.25rem 0.5rem;
+      background: #f1f5f9;
+      border-radius: 4px;
+      font-size: 0.875rem;
+    }
+
+    .checkbox-item input {
+      width: auto;
+    }
+
+    .type-toggle {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .type-btn {
+      flex: 1;
+      padding: 0.5rem;
+      background: #f1f5f9;
+      border: 2px solid transparent;
+      border-radius: 6px;
+      cursor: pointer;
+      text-align: center;
+      font-size: 0.875rem;
+      transition: all 0.2s;
+    }
+
+    .type-btn:hover { background: #e2e8f0; }
+    .type-btn.active { border-color: #3b82f6; background: #eff6ff; }
+
+    .stats-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.9rem;
+    }
+
+    .stats-table th,
+    .stats-table td {
+      padding: 0.6rem 0.5rem;
+      text-align: left;
+      border-bottom: 1px solid #e2e8f0;
+    }
+
+    .stats-table th {
+      font-weight: 500;
+      color: #64748b;
+      font-size: 0.8rem;
+    }
+
+    .stats-table td:not(:first-child) {
+      text-align: right;
+    }
+
+    .stats-table th:not(:first-child) {
+      text-align: right;
+    }
+
+    .stats-table .positive {
+      color: #059669;
+      font-weight: 600;
+    }
+
+    .stats-table .negative {
+      color: #dc2626;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <header style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
+    <div>
+      <h1 style="margin: 0;">Splitpay</h1>
+      <p class="subtitle" style="margin: 0;">Ausgaben teilen, Schulden minimieren</p>
+    </div>
+    <form action="/api/auth/logout" method="POST">
+      <button type="submit" style="background: #64748b; padding: 0.5rem 1rem; font-size: 0.875rem;">
+        Abmelden
+      </button>
+    </form>
+  </header>
+
+  {!configured && (
+    <div class="error">
+      Splitpay nicht konfiguriert. Setze <code>NOTION_SECRET</code> und <code>SPLITPAY_DB_ID</code> in den Environment Variables.
+    </div>
+  )}
+
+  {error && <div class="error">{error}</div>}
+
+  <div class="grid">
+    <!-- Eingabe-Formular -->
+    <div class="card">
+      <h2>Neue Ausgabe</h2>
+
+      <form id="transaction-form">
+        <div class="form-group">
+          <label for="description">Was?</label>
+          <input type="text" id="description" name="description" required placeholder="z.B. Einkauf Supermarkt" />
+        </div>
+
+        <div class="row">
+          <div class="form-group">
+            <label for="paidBy">Wer hat bezahlt?</label>
+            <select id="paidBy" name="paidBy" required>
+              <option value="">Auswählen...</option>
+              {paidByOptions.map(p => <option value={p}>{p}</option>)}
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label for="amount">Betrag (EUR)</label>
+            <input type="number" id="amount" name="amount" required min="0.01" step="0.01" placeholder="0.00" />
+          </div>
+
+          <div class="form-group">
+            <label for="when">Datum</label>
+            <input type="date" id="when" name="when" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label>Typ</label>
+          <div class="type-toggle">
+            <div class="type-btn active" data-type="Ausgabe">Ausgabe</div>
+            <div class="type-btn" data-type="Einnahme">Einnahme</div>
+            <div class="type-btn" data-type="Ausgleich">Ausgleich</div>
+          </div>
+          <input type="hidden" id="type" name="type" value="Ausgabe" />
+        </div>
+
+        <div class="form-group" id="splitAmongGroup">
+          <label>Geteilt mit</label>
+          <div class="checkbox-group" id="splitAmongCheckboxes">
+            {splitAmongOptions.map(p => (
+              <label class="checkbox-item">
+                <input type="checkbox" name="splitAmong" value={p} checked />
+                {p}
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <button type="submit" disabled={!configured}>Eintragen</button>
+      </form>
+    </div>
+
+    <!-- Schuldenübersicht -->
+    <div class="card">
+      <h2>Wer schuldet wem?</h2>
+
+      {summary && (
+        <div class="totals">
+          <div class="total">
+            <div class="total-label">Ausgaben</div>
+            <div class="total-value">{formatCurrency(summary.totalExpenses)}</div>
+          </div>
+          <div class="total">
+            <div class="total-label">Einnahmen</div>
+            <div class="total-value">{formatCurrency(summary.totalIncome)}</div>
+          </div>
+        </div>
+      )}
+
+      <ul class="transfers" id="transfers">
+        {summary && summary.transfers.length > 0 ? (
+          summary.transfers.map(t => (
+            <li class="transfer">
+              <div class="transfer-info">
+                <div class="transfer-names">
+                  <strong>{t.from}</strong>
+                  <span class="transfer-arrow">→</span>
+                  <strong>{t.to}</strong>
+                </div>
+                <span class="transfer-amount">{formatCurrency(t.amount)}</span>
+              </div>
+              <button
+                type="button"
+                class="settle-btn"
+                data-from={t.from}
+                data-to={t.to}
+                data-amount={t.amount}
+              >
+                Ausgleichen
+              </button>
+            </li>
+          ))
+        ) : (
+          <li class="empty">Keine Schulden - alles ausgeglichen!</li>
+        )}
+      </ul>
+    </div>
+  </div>
+
+  <!-- Ausgaben pro Person -->
+  {personStats.length > 0 && (
+    <div class="card" style="margin-top: 1.5rem;">
+      <h2>Ausgaben pro Person</h2>
+      <table class="stats-table">
+        <thead>
+          <tr>
+            <th>Person</th>
+            <th>Bezahlt</th>
+            <th>Anteil</th>
+            <th>Bilanz</th>
+          </tr>
+        </thead>
+        <tbody>
+          {personStats.map(p => (
+            <tr>
+              <td><strong>{p.name}</strong></td>
+              <td>{formatCurrency(p.paid)}</td>
+              <td>{formatCurrency(p.share)}</td>
+              <td class={p.balance >= 0 ? 'positive' : 'negative'}>
+                {p.balance >= 0 ? '+' : ''}{formatCurrency(p.balance)}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )}
+
+  <!-- Letzte Transaktionen -->
+  <div class="card" style="margin-top: 1.5rem;">
+    <h2>Letzte Einträge</h2>
+
+    <div class="transactions" id="transactions">
+      {transactions.length > 0 ? (
+        transactions.slice(0, 20).map(t => (
+          <div class="transaction">
+            <div class="transaction-info">
+              <div class="transaction-desc">{t.description}</div>
+              <div class="transaction-meta">
+                {formatDate(t.when)} · {t.paidBy}
+                {t.splitAmong.length > 0 && ` → ${t.splitAmong.join(', ')}`}
+              </div>
+            </div>
+            <div class={`transaction-amount ${t.type === 'Ausgabe' ? 'expense' : t.type === 'Einnahme' ? 'income' : 'settlement'}`}>
+              {t.type === 'Ausgabe' ? '-' : t.type === 'Einnahme' ? '+' : '↔'} {formatCurrency(t.amount)}
+            </div>
+          </div>
+        ))
+      ) : (
+        <div class="empty">Noch keine Einträge</div>
+      )}
+    </div>
+  </div>
+
+  <script>
+    // Datum auf heute setzen
+    const today = new Date().toISOString().split('T')[0];
+    document.getElementById('when').value = today;
+
+    // Type Toggle
+    document.querySelectorAll('.type-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        document.getElementById('type').value = btn.dataset.type;
+
+        // Bei Ausgleich: splitAmong ausblenden
+        const splitGroup = document.getElementById('splitAmongGroup');
+        if (btn.dataset.type === 'Ausgleich') {
+          splitGroup.style.display = 'none';
+        } else {
+          splitGroup.style.display = 'block';
+        }
+      });
+    });
+
+    // Ausgleich-Buttons: Formular vorausfuellen
+    document.querySelectorAll('.settle-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const from = btn.dataset.from;
+        const to = btn.dataset.to;
+        const amount = btn.dataset.amount;
+
+        // Beschreibung
+        document.getElementById('description').value = `Ausgleich an ${to}`;
+
+        // Wer hat bezahlt
+        document.getElementById('paidBy').value = from;
+
+        // Betrag
+        document.getElementById('amount').value = amount;
+
+        // Datum auf heute
+        document.getElementById('when').value = new Date().toISOString().split('T')[0];
+
+        // Typ auf Ausgleich setzen
+        document.querySelectorAll('.type-btn').forEach(b => b.classList.remove('active'));
+        document.querySelector('.type-btn[data-type="Ausgleich"]').classList.add('active');
+        document.getElementById('type').value = 'Ausgleich';
+
+        // splitAmong: nur Empfaenger auswaehlen
+        document.querySelectorAll('input[name="splitAmong"]').forEach(cb => {
+          cb.checked = (cb.value === to);
+        });
+
+        // splitAmong ausblenden (wie bei Ausgleich)
+        document.getElementById('splitAmongGroup').style.display = 'none';
+
+        // Zum Formular scrollen
+        document.getElementById('transaction-form').scrollIntoView({ behavior: 'smooth' });
+      });
+    });
+
+    // Form Submit
+    document.getElementById('transaction-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+
+      const form = e.target;
+      const button = form.querySelector('button[type="submit"]');
+
+      const description = document.getElementById('description').value;
+      const paidBy = document.getElementById('paidBy').value;
+      const amount = parseFloat(document.getElementById('amount').value);
+      const when = document.getElementById('when').value;
+      const type = document.getElementById('type').value;
+
+      // Ausgewählte Personen für splitAmong
+      const splitAmongChecked = Array.from(
+        document.querySelectorAll('input[name="splitAmong"]:checked')
+      ).map(cb => cb.value);
+
+      button.disabled = true;
+      button.textContent = 'Speichere...';
+
+      try {
+        const response = await fetch('/api/splitpay/transactions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            description,
+            paidBy,
+            amount,
+            when,
+            type,
+            splitAmong: splitAmongChecked,
+          }),
+        });
+
+        if (!response.ok) {
+          const data = await response.json();
+          throw new Error(data.error || 'Fehler beim Speichern');
+        }
+
+        // Seite neu laden um aktualisierte Daten zu zeigen
+        window.location.reload();
+      } catch (error) {
+        alert('Fehler: ' + error.message);
+        button.disabled = false;
+        button.textContent = 'Eintragen';
+      }
+    });
+  </script>
+</body>
+</html>
