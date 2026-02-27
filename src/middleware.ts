@@ -2,32 +2,44 @@
 // MIDDLEWARE - Authentifizierung für Splitpay
 // ============================================================
 //
-// Schützt /splitpay/* Routen mit einem einfachen Passwort.
+// Schuetzt /splitpay/* Routen mit einem einfachen Passwort.
+// Root (/) ist die Login-Seite.
 
 import { defineMiddleware } from 'astro:middleware';
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const url = new URL(context.request.url);
 
-  // Login-Seite und Auth-API sind immer zugänglich
+  // Auth-API und Demo-Seite sind immer zugaenglich
   if (
-    url.pathname === '/login' ||
-    url.pathname.startsWith('/api/auth/')
+    url.pathname.startsWith('/api/auth/') ||
+    url.pathname === '/demo' ||
+    url.pathname.startsWith('/api/blob/') ||
+    url.pathname.startsWith('/api/notion/')
   ) {
     return next();
   }
 
-  // Prüfen ob Passwort konfiguriert ist
+  // Pruefen ob Passwort konfiguriert ist
   const passwordConfigured = !!import.meta.env.SPLITPAY_PASSWORD;
 
-  // Wenn kein Passwort gesetzt, ist alles zugänglich
-  if (!passwordConfigured) {
+  // Auth-Cookie pruefen
+  const authCookie = context.cookies.get('splitpay_auth');
+  const isAuthenticated = authCookie?.value === 'authenticated';
+
+  // Root (/) ist die Login-Seite
+  // Wenn bereits authentifiziert, zu /splitpay weiterleiten
+  if (url.pathname === '/') {
+    if (isAuthenticated) {
+      return context.redirect('/splitpay');
+    }
     return next();
   }
 
-  // Auth-Cookie prüfen
-  const authCookie = context.cookies.get('splitpay_auth');
-  const isAuthenticated = authCookie?.value === 'authenticated';
+  // Wenn kein Passwort gesetzt, ist alles zugaenglich
+  if (!passwordConfigured) {
+    return next();
+  }
 
   // Splitpay API-Routen: 401 wenn nicht authentifiziert
   if (url.pathname.startsWith('/api/splitpay/')) {
@@ -42,10 +54,10 @@ export const onRequest = defineMiddleware(async (context, next) => {
     }
   }
 
-  // Splitpay-Seiten: Redirect zu /login wenn nicht authentifiziert
+  // Splitpay-Seiten: Redirect zu / (Login) wenn nicht authentifiziert
   if (url.pathname.startsWith('/splitpay')) {
     if (!isAuthenticated) {
-      return context.redirect('/login');
+      return context.redirect('/');
     }
   }
 
